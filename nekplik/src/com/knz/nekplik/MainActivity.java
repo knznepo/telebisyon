@@ -525,14 +525,15 @@ public class MainActivity extends Activity {
     }
 
     // A poster card. Focused, it grows a little with a white edge, and the top of the screen shows it.
-    // Wide cards (the background, with the title on it) for these rows; posters for the rest.
+    // Wide cards (poster-l.jpg, else the background, with the title on it) for these rows; posters for the rest.
     private static final List<String> WIDE_ROWS = java.util.Arrays.asList("Continue watching", "Recently added");
 
     private View card(Card c, LinearLayout row, boolean wide) {
         int w = Ui.px(this, wide ? 400 : 200), h = Ui.px(this, wide ? 225 : 300), r = Ui.px(this, 14);
         // An episode to go on with: its own pictures (or its season's), else the series'.
-        Node pic = c.video != null && c.title.series ? (wide ? c.video.background : c.video.poster)
-                : wide ? (c.title.background != null ? c.title.background : c.title.poster) : c.title.poster;
+        Node pic = c.video != null && c.title.series ? (wide ? c.video.wide : c.video.poster)
+                : !wide ? c.title.poster : c.title.posterL != null ? c.title.posterL
+                : c.title.background != null ? c.title.background : c.title.poster;
         FrameLayout card = new FrameLayout(this);
         card.setFocusable(true);
         card.setClickable(true);

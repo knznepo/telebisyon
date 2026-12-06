@@ -22,7 +22,7 @@ It comes in three parts, all in this folder:
 
 - **The intro:** opening NEKPLIK shows its logo growing out of the dark on plain black, coming slowly closer, then rushing towards you into the main screen, while it looks for your films. Any button skips it. Its sound is `res/raw/intro.m4a`; put another short AAC file there before building to change it.
 - **Featured at the top:** a few films take turns every 9 seconds (what you're watching first, then some at random), each with its background slowly zooming out, the score in green, the rating and HD in boxes, and **Play** and **More info**. Go down to the rows and the top follows the poster you're on instead.
-- **Rows:** Continue watching and Recently added as wide pictures with the title on them; Movies, Series, a row per collection (all the Fast & Furious films together, in order) and genre rows as posters: a different few genres, in a random order, each time NEKPLIK or the page opens.
+- **Rows:** Continue watching and Recently added as wide pictures with the title on them (a `poster-l.jpg` if the title has one, else its background); Movies, Series, a row per collection (all the Fast & Furious films together, in order) and genre rows as posters: a different few genres, in a random order, each time NEKPLIK or the page opens.
 - **Search:** at the top right. Type on an on-screen keyboard made for the remote (or speak, if the TV has voice input); the titles that match show as you pause typing, by name, collection, genre, actor, director or year.
 - **Details:** the background, title, score, year, rating, length, the tagline in italics, the description, cast and director. Movies have **Play**, or **Resume** and **Start over**; series pick up where you were, with seasons and episodes underneath. At the bottom: the rest of the collection, or *More like this*.
 - **The player:** resumes where you stopped, shows the video's picture and name with a spinner while it loads, and in an episode's last 20 seconds shows **Up next**: the next episode, with a button that fills up until the end, when it starts by itself (**Next episode** now, or **Watch credits** to hide it). It shows subtitles from `.srt` files or from inside the video, in every language you have.
@@ -50,6 +50,7 @@ A **Movies** and a **Series** folder at the **top** of the drive, one folder per
 ```
 Movies/
   Inception (2010)/          movie.mkv, poster.jpg, background.jpg, info.json, movie.en.srt
+                             (poster-l.jpg: optional, a wide poster for the wide cards)
   Fast & Furious Collection/ a folder of film folders is a collection
 Series/
   The Office/                poster.jpg, background.jpg, info.json
@@ -89,7 +90,7 @@ Choose the folder **holding** Movies and Series (the drive itself, usually), not
 
 - **Read-only**, only Movies and Series.
 - **Pictures come small**, as from a phone: made with macOS's `sips`, or [Pillow](https://pypi.org/project/Pillow/) elsewhere if it's installed (else full size), and kept in a cache folder.
-- **With `ffprobe`** (part of ffmpeg: `brew install ffmpeg` on a Mac) it reads each video's codecs in the background, so the browser version knows which films each browser can play and marks the rest "TV only". Without it, MP4s count as playable everywhere, and MKVs nowhere.
+- **With ffmpeg** (`brew install ffmpeg` on a Mac, `winget install ffmpeg` on Windows), it reads each video's codecs in the background, so the browser version knows which films each browser can play. **What a browser can't play, it converts while it plays** (below). Without ffmpeg, MP4s count as playable everywhere, MKVs nowhere, and the rest is "TV only".
 - **A Mac stays awake while a video plays**, and sleeps otherwise. Elsewhere, keep the computer from sleeping yourself.
 - If macOS asks to **allow incoming connections** for Python, click **Allow**.
 - Ports 8765 (files) and 8766 (finding it).
@@ -122,7 +123,8 @@ While **NEKPLIK Share** shares, from a computer or a phone, it also serves NEKPL
 
 - The same rows, collections, search, details, seasons, related titles and subtitles as on the TV, in a streaming-app style: a featured film at the top that changes every few seconds, Continue watching and Recently added as wide pictures, posters for the rest. *Continue watching* is kept in each browser.
 - **On a computer, hovering** a wide picture opens a bigger preview with Play, More info and the details; a poster lifts a little and shows Play, More info, the score and year. **/** jumps to search, **Esc** closes.
-- **It shows everything, and marks what that browser can't play "TV only".** The phone (or the computer, with `ffprobe`) reads each video's format once, in the background. Playing a "TV only" film says why (an MKV in Safari, AC3 or DTS sound, XviD video…), with **Try anyway**:
+- **Shared from a Mac or Windows computer with ffmpeg, everything plays:** a video that browser can't play (an MKV in Safari or on an iPhone, AC3 or DTS sound, XviD or DivX video, H.265 where it isn't supported, AVI…) is **converted while it plays**, to H.264 and AAC. It starts in a second or two, and you can still skip anywhere (a moment's wait after a skip). It uses the computer's own video encoder when there is one (any Mac; NVIDIA, Intel or AMD graphics on Windows), else the processor, and nothing is kept on disk. It works in Safari, on iPhones and iPads, and in Chrome and Edge; not in Firefox.
+- **Otherwise, it shows everything and marks what that browser can't play "TV only"**: shared from a phone, from a computer without ffmpeg, or in Firefox. The phone (or the computer) reads each video's format once, in the background. Playing a "TV only" film says why (an MKV in Safari, AC3 or DTS sound, XviD video…), with **Try anyway**:
 
   | Browser | Plays |
   |---|---|

@@ -347,6 +347,8 @@ const VIDEO = ["mp4","m4v","mkv","webm","avi","mov","ts","m2ts","mpg","mpeg","wm
 const IMAGE = ["jpg","jpeg","png","webp"];
 const POSTER = ["poster","thumbnail","thumb","cover","folder"];
 const BACKGROUND = ["background","backdrop","fanart","landscape"];
+// A wide poster for the wide cards (Continue watching, Recently added): else they show the background.
+const POSTER_L = ["poster-l"];
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const natural = (a, b) => collator.compare(a, b);
 const $ = s => document.querySelector(s);
@@ -425,6 +427,7 @@ function readInfo(t) {
     if (f.dir || !IMAGE.includes(ext(f.name))) continue;
     const b = base(f.name).toLowerCase();
     if (POSTER.includes(b) && !t.poster) t.poster = f;
+    else if (POSTER_L.includes(b) && !t.posterL) t.posterL = f;
     else if (BACKGROUND.includes(b) && !t.background) t.background = f;
   }
   const info = t.folder.children.get("info.json");
@@ -572,6 +575,8 @@ function readSeries(dir, drive) {
     for (const s of t.seasons) for (const v of s.episodes) {
       v.background = v.ownBackground || s.background || t.background || t.poster || null;
       v.poster = t.poster || v.background;
+      // On a wide card: its own picture or its season's, else the series' wide poster, else as above.
+      v.wide = v.ownBackground || s.background || t.posterL || v.background;
     }
     if (t.seasons.length) lib.series.push(t);
   }
@@ -599,6 +604,18 @@ function playable(f) {
   return !!(VIDEO_OK[f.v] && VIDEO_OK[f.v]()) && AUDIO_OK.includes(f.a);
 }
 
+// Sharing from a computer with ffmpeg, a video this browser can't play is converted as it plays (H.264
+// and AAC, as HLS): for browsers that play HLS themselves (Safari, iPhones, Chrome, Edge; not Firefox).
+// Not a video ffprobe couldn't read ("?"): ffmpeg couldn't either.
+const HLS_OK = canPlay("application/vnd.apple.mpegurl");
+const convertible = (f, drive) => !!drive.convert && HLS_OK && f.v !== "?";
+// "TV only", unless it can be converted for this browser (f.convert).
+function tvOnly(f, drive) {
+  if (playable(f)) return false;
+  f.convert = convertible(f, drive);
+  return !f.convert;
+}
+
 // Why this browser can't play a video, in a few words.
 const SOUND = { "audio/ac3": "Dolby Digital (AC3)", "audio/eac3": "Dolby Digital Plus", "audio/vnd.dts": "DTS", "audio/dts": "DTS", "audio/vnd.dts.hd": "DTS-HD", "audio/true-hd": "Dolby TrueHD" };
 function whyNot(f) {
@@ -614,6 +631,7 @@ async function load() {
   const d = await (await fetch("/api/drives", { cache: "no-store" })).json();
   lib = { movies: [], series: [], name: d.name };
   await Promise.all(d.drives.map(async drive => {
+    drive.convert = !!d.convert;
     try {
       const t = await (await fetch("/tree?code=" + encodeURIComponent(drive.code), { cache: "no-store" })).json();
       const root = tree(drive, t.entries);
@@ -625,9 +643,9 @@ async function load() {
     } catch (e) { console.warn("Couldn't read", drive.name, e); }
   }));
   // Everything is shown. What this browser can't play is marked "TV only", and says why when played.
-  for (const t of lib.movies) t.tvOnly = t.movie.tvOnly = !playable(t.movie.file);
+  for (const t of lib.movies) t.tvOnly = t.movie.tvOnly = tvOnly(t.movie.file, t.drive);
   for (const t of lib.series) {
-    for (const s of t.seasons) for (const v of s.episodes) v.tvOnly = !playable(v.file);
+    for (const s of t.seasons) for (const v of s.episodes) v.tvOnly = tvOnly(v.file, t.drive);
     t.tvOnly = t.seasons.every(s => s.episodes.every(v => v.tvOnly));
   }
   lib.series = lib.series.filter(t => t.seasons.some(s => s.episodes.length));
@@ -709,13 +727,14 @@ function continueWatching() {
 
 // ---- Cards: wide pictures on a computer, posters on a phone ----
 
-// Wide cards (the background picture, with the title on it) for Continue watching and Recently
-// added; posters everywhere else.
+// Wide cards (poster-l.jpg, else the background picture, with the title on it) for Continue watching
+// and Recently added; posters everywhere else.
+const widePic = (t, v) => t.series && v ? v.wide : t.posterL || t.background || t.poster;
 function card(t, opts = {}, i = 0) {
   const portrait = !opts.wide; // a title without a poster still gets a poster-shaped card, with its name
   // An episode to go on with: its own pictures (or its season's), else the series'.
   const ep = t.series && opts.v;
-  const pic = portrait ? (ep && opts.v.poster || t.poster) : (ep && opts.v.background || t.background || t.poster);
+  const pic = portrait ? (ep && opts.v.poster || t.poster) : widePic(t, opts.v);
   const b = document.createElement("button");
   b.className = "card" + (portrait ? " poster" : "") + (pic ? "" : " bare") + (opts.p && opts.p.dur ? " has-bar" : "");
   b.style.setProperty("--i", i);
@@ -789,7 +808,7 @@ function openPeek(cardEl, t, opts) {
   left = Math.max(margin, Math.min(innerWidth - w - margin, left));
   const picH = w * 9 / 16;
   const top = Math.max(scrollY + 72, r.top + scrollY + r.height / 2 - picH / 2);
-  const pic = t.background || t.poster;
+  const pic = widePic(t, opts.v);
   const p = opts.v ? opts.p : (t.movie ? progress(t.movie.key) : null);
   const el = document.createElement("div");
   el.className = "peek";
@@ -1142,7 +1161,14 @@ function play(t, v, resume, anyway) {
   video.onplaying = () => { ld.classList.add("gone"); box.classList.remove("buffering"); };
   video.onwaiting = () => box.classList.add("buffering");
 
-  video.src = url(t.drive, v.file.path);
+  // A video converted as it plays: a new id each time, and the one before is let go.
+  endConversion(video);
+  if (v.file.convert) {
+    const sid = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join("");
+    video.dataset.sid = sid;
+    video.dataset.code = t.drive.code;
+    video.src = "/hls/" + sid + "/index.m3u8?code=" + encodeURIComponent(t.drive.code) + "&path=" + encodeURIComponent(v.file.path);
+  } else video.src = url(t.drive, v.file.path);
   video.dataset.key = v.key;
   v.subtitles.forEach((s, i) => {
     const raw = text(s);
@@ -1218,7 +1244,8 @@ function play(t, v, resume, anyway) {
     ld.classList.add("gone");
     const p2 = document.createElement("div");
     p2.className = "problem";
-    p2.innerHTML = `This browser can't play this video (${esc(ext(v.file.name).toUpperCase())}).<br><br>It plays in NEKPLIK on the TV.`;
+    p2.innerHTML = v.file.convert ? `This video couldn't be converted for the browser.<br><br>It plays in NEKPLIK on the TV.`
+      : `This browser can't play this video (${esc(ext(v.file.name).toUpperCase())}).<br><br>It plays in NEKPLIK on the TV.`;
     box.appendChild(p2);
   };
   box.querySelector(".back").onclick = () => stop();
@@ -1229,10 +1256,19 @@ function play(t, v, resume, anyway) {
   if (!history.state || !history.state.player) history.pushState({ player: true }, "");
 }
 
+// Tells the computer a conversion isn't needed any more (else it stops by itself after a while).
+function endConversion(video) {
+  const sid = video.dataset.sid;
+  if (!sid) return;
+  delete video.dataset.sid;
+  fetch("/hls/" + sid + "/stop?code=" + encodeURIComponent(video.dataset.code || ""), { cache: "no-store", keepalive: true }).catch(() => {});
+}
+
 function stop(fromHistory) {
   clearTimeout(nextTimer);
   const box = $("#player"), video = box.querySelector("video");
   if (video) {
+    endConversion(video);
     if (video.currentTime && !video.ended && video.dataset.key) saveProgress(video.dataset.key, video.currentTime, video.duration || 0);
     video.pause(); video.removeAttribute("src"); video.load();
   }

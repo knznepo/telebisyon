@@ -32,6 +32,8 @@ final class Library {
     private static final List<String> IMAGE = Arrays.asList("jpg", "jpeg", "png", "webp");
     private static final List<String> POSTER = Arrays.asList("poster", "thumbnail", "thumb", "cover", "folder");
     private static final List<String> BACKGROUND = Arrays.asList("background", "backdrop", "fanart", "landscape");
+    // A wide poster for the wide cards (Continue watching, Recently added): else they show the background.
+    private static final List<String> POSTER_L = Arrays.asList("poster-l");
 
     static final class Drive {
         String name;
@@ -45,6 +47,7 @@ final class Library {
         // Its picture: its own background.jpg, else its season's, else the series'. Its poster is the series'.
         Node poster, background;
         Node ownBackground; // in the episode's folder, or "01 Pilot.jpg" beside the video
+        Node wide; // on a wide card: its own picture or its season's, else the series' poster-l, else as above
         boolean pictured; // its season has pictures of its own: else the episode list shows only words
         List<Node> subtitles = new ArrayList<>();
         int season, number; // for episodes: which season (from 1) and which episode in it (from 1)
@@ -65,6 +68,7 @@ final class Library {
         double score;
         List<String> genres = new ArrayList<>(), cast = new ArrayList<>(), problems = new ArrayList<>();
         Node poster, background;
+        Node posterL; // poster-l.jpg: the wide cards' picture, else they show the background
         Video movie;
         List<Season> seasons = new ArrayList<>();
         Drive drive;
@@ -373,6 +377,8 @@ final class Library {
                 v.background = v.ownBackground != null ? v.ownBackground : s.background != null ? s.background
                         : t.background != null ? t.background : t.poster;
                 v.poster = t.poster != null ? t.poster : v.background;
+                v.wide = v.ownBackground != null ? v.ownBackground : s.background != null ? s.background
+                        : t.posterL != null ? t.posterL : v.background;
             }
             series.add(t);
         }
@@ -467,6 +473,7 @@ final class Library {
             String base = base(f).toLowerCase(Locale.ROOT), ext = ext(f);
             if (!IMAGE.contains(ext)) continue;
             if (POSTER.contains(base) && t.poster == null) t.poster = f;
+            else if (POSTER_L.contains(base) && t.posterL == null) t.posterL = f;
             else if (BACKGROUND.contains(base) && t.background == null) t.background = f;
         }
         Node info = t.folder.child("info.json");

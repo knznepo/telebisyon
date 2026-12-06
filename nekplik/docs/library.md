@@ -8,6 +8,7 @@ Movies/
     movie.mkv            the video
     poster.jpg           the picture in the rows
     background.jpg       the big picture behind the details
+    poster-l.jpg         the wide cards' picture (optional)
     info.json            title, description and more
     movie.en.srt         subtitles (optional)
   Arrival (2016)/
@@ -45,6 +46,7 @@ No USB drive? A **Nekplik** folder on the TV's own storage works too (`Nekplik/M
 | **The video** | Any name. `.mp4`, `.mkv`, `.webm`, `.mov`, `.ts`, `.m2ts`, `.mpg`, `.wmv`, `.flv`, `.3gp` (and `.avi`, after `avi2mkv.sh`, below). If there's more than one (a trailer, say), the biggest is the movie. |
 | `poster.jpg` | The picture in the rows. Portrait, 2:3, about 600×900. Also found as `thumbnail`, `thumb`, `cover` or `folder`, and as `.png` or `.webp`. |
 | `background.jpg` | The big picture behind the title. Landscape, 16:9, about 1920×1080. Also found as `backdrop`, `fanart` or `landscape`. |
+| `poster-l.jpg` | Optional: a landscape poster (16:9, about 800×450, the title on it if you like) for the wide cards in *Continue watching* and *Recently added*. Without one, those cards show `background.jpg`. Also `.png` or `.webp`. For a series, it goes in the series' folder; an episode with a picture of its own (or its season's) shows that instead. |
 | `info.json` | About the movie (below). Without one, the folder's name is the title: `Arrival (2016)` reads as *Arrival*, 2016. |
 | `<video name>.srt` | Subtitles, named after the video: `movie.srt`, `movie.en.srt`, `movie.fil.srt`, `movie.English.srt`. In a folder with only one video, any `.srt` in it is used, whatever its name. The language comes from the name (`.en.`, `.fil.`, `.English.`), and the TV's language is picked first. |
 

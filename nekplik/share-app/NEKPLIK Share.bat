@@ -1,7 +1,8 @@
 @echo off
 rem NEKPLIK Share for Windows: double-click it, choose the folder with your movies, and it shares them
 rem with NEKPLIK on the TV until this window is closed. Needs Python 3 (python.org) and share.py, one
-rem folder up from this file.
+rem folder up from this file. With ffmpeg ("winget install ffmpeg"), browsers can play every video:
+rem what they can't play is converted while it plays.
 title NEKPLIK Share
 setlocal
 set "HERE=%~dp0"
@@ -37,6 +38,9 @@ if not defined FOLDER exit /b 0
 echo.
 echo If Windows asks whether Python may use the network, allow Private networks.
 echo Close this window to stop sharing. Keep the computer from sleeping while you watch.
+where ffmpeg >nul 2>nul || if not exist "%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe" (
+  echo For browsers to play every video, install ffmpeg: open a new window and type  winget install ffmpeg
+)
 echo.
 %PY% "%SHARER%" "%FOLDER%"
 pause

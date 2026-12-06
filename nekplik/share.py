@@ -11,7 +11,8 @@ otherwise.
 
 It also serves NEKPLIK to any browser on the same Wi-Fi, at the address it prints: the same page as
 NEKPLIK Share for Android. Pictures are made small for it (with macOS's sips, or Pillow if it's
-installed), and with ffprobe (from ffmpeg) it finds which videos each browser can play.
+installed), and with ffmpeg it finds which videos each browser can play, and converts the others for
+it while they play (see Convert).
 
 Standard Python 3 only, nothing to install.
 """
@@ -25,6 +26,7 @@ import os
 import platform
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -114,8 +116,12 @@ def lan_address():
 
 
 def find_tool(name):
-    """A program, also where Homebrew puts it: the Mac app doesn't get the terminal's PATH."""
-    return shutil.which(name) or next((p for p in ("/opt/homebrew/bin/" + name, "/usr/local/bin/" + name) if os.path.exists(p)), None)
+    """A program, also where Homebrew puts it (the Mac app doesn't get the terminal's PATH), and on
+    Windows where winget puts it (before a new window picks up its PATH) or C:\\ffmpeg."""
+    places = ["/opt/homebrew/bin/" + name, "/usr/local/bin/" + name]
+    if os.name == "nt":
+        places = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links", name + ".exe"), os.path.join("C:\\", "ffmpeg", "bin", name + ".exe")]
+    return shutil.which(name) or next((p for p in places if os.path.exists(p)), None)
 
 
 class Codecs:
@@ -191,6 +197,203 @@ class Codecs:
                     json.dump(self.known, f)
             except OSError:
                 pass
+
+
+class Convert:
+    """Videos a browser can't play (MKV in Safari, AC3 or DTS sound, Xvid, H.265...), converted with
+    ffmpeg while they're watched: H.264 and AAC, as HLS, which Safari, iPhones, Chrome and Edge play.
+
+    The playlist lists the whole video in 4-second pieces from the start, so the player shows its length
+    and can skip anywhere. One ffmpeg makes the pieces in order from where the player asks; asked for a
+    piece well ahead of it (or behind where it started), it starts again from there. Its key frames fall
+    every 4 seconds exactly, and the pieces' times are the video's own, so pieces from different runs
+    fit together. It's paused when far enough ahead (not on Windows), stopped when the page stops
+    asking, and the pieces are thrown away.
+
+    The picture is made with the computer's own video encoder when it has one (a Mac's VideoToolbox,
+    NVIDIA, Intel or AMD on Windows), else x264."""
+    PIECE = 4  # seconds
+    AHEAD, RESUME = 30, 15  # pieces: pause ffmpeg this far ahead of the player, go on again at this
+    IDLE = 90  # seconds without a request before a conversion is stopped
+    MAX = 4  # conversions at once: the oldest goes first
+
+    class Job:
+        def __init__(self, full, dir, info):
+            self.full, self.dir, self.info = full, dir, info
+            self.proc, self.start, self.done, self.paused = None, 0, -1, False
+            self.last, self.seen = 0, time.time()
+
+        def ready(self, i):
+            return os.path.isfile(os.path.join(self.dir, "%d.ts" % i))
+
+    def __init__(self, cache):
+        self.ffmpeg, self.ffprobe = find_tool("ffmpeg"), find_tool("ffprobe")
+        self.dir = os.path.join(cache, "live")
+        shutil.rmtree(self.dir, ignore_errors=True)  # left from last time
+        self.jobs, self.info, self.lock = {}, {}, threading.Lock()
+        self.encoder = self.pick() if self.ffmpeg and self.ffprobe else None
+        if self.encoder:
+            threading.Thread(target=self.tidy, daemon=True).start()
+
+    def pick(self):
+        """The first H.264 encoder that works here: tried on half a second of nothing."""
+        hardware = {"Darwin": ["h264_videotoolbox"], "Windows": ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"]}
+        for enc in hardware.get(platform.system(), ["h264_nvenc", "h264_qsv"]) + ["libx264"]:
+            try:
+                if subprocess.run([self.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=1280x720:duration=0.5",
+                                   "-vf", "format=" + ("yuv420p" if enc == "libx264" else "nv12"), "-c:v", enc, "-f", "null", "-"],
+                                  capture_output=True, timeout=20).returncode == 0:
+                    return enc
+            except Exception:
+                pass
+        return None
+
+    def probe(self, full):
+        """Its length and picture height, read once."""
+        st = os.stat(full)
+        key = Codecs.key(full, st)
+        if key not in self.info:
+            out = subprocess.run([self.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "format=duration:stream=height",
+                                  "-of", "json", full], capture_output=True, text=True, timeout=30).stdout
+            j = json.loads(out or "{}")
+            streams = j.get("streams") or [{}]
+            self.info[key] = {"duration": float(j.get("format", {}).get("duration") or 0), "height": int(streams[0].get("height") or 1080)}
+        return self.info[key]
+
+    def playlist(self, sid, full, code):
+        """The whole video's playlist; nothing is converted until a piece is asked for."""
+        info = self.probe(full)
+        if info["duration"] <= 0:
+            return None
+        with self.lock:
+            old = self.jobs.get(sid)
+            if not old or old.full != full:
+                if old:
+                    self.end(sid)
+                while len(self.jobs) >= self.MAX:
+                    self.end(min(self.jobs, key=lambda s: self.jobs[s].seen))
+                d = os.path.join(self.dir, sid)
+                os.makedirs(d, exist_ok=True)
+                self.jobs[sid] = self.Job(full, d, info)
+        n = int((info["duration"] - 0.01) // self.PIECE) + 1
+        lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % (self.PIECE + 1), "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-MEDIA-SEQUENCE:0"]
+        for i in range(n):
+            lines += ["#EXTINF:%.3f," % min(self.PIECE, info["duration"] - i * self.PIECE), "%d.ts?code=%s" % (i, urllib.parse.quote(code))]
+        lines.append("#EXT-X-ENDLIST")
+        return "\n".join(lines) + "\n"
+
+    def piece(self, sid, i):
+        """The file for piece i once it's made, or None."""
+        with self.lock:
+            job = self.jobs.get(sid)
+            if not job:
+                return None
+            job.last, job.seen = i, time.time()
+            self.advance(job)
+            if not job.ready(i):
+                running = job.proc is not None and job.proc.poll() is None
+                if not running or i < job.start or i > job.done + 3:
+                    self.run(job, i)
+            self.throttle(job)
+        for _ in range(600):  # up to a minute
+            if job.ready(i):
+                return os.path.join(job.dir, "%d.ts" % i)
+            if job.proc is None or (job.proc.poll() is not None and not job.ready(i)):
+                return None
+            time.sleep(0.1)
+        return None
+
+    def run(self, job, i):
+        """(Re)starts ffmpeg from piece i."""
+        self.kill(job)
+        at = i * self.PIECE
+        h = min(job.info["height"], 1080)
+        rate = "2500k" if h <= 480 else "5000k" if h <= 720 else "8000k"
+        top = str(int(rate[:-1]) * 3 // 2) + "k"
+        enc = self.encoder
+        video = ["-c:v", enc]
+        if enc == "libx264":
+            video += ["-preset", "veryfast", "-crf", "21", "-maxrate", top, "-bufsize", top]
+        else:
+            video += ["-b:v", rate, "-maxrate", top, "-bufsize", top]
+            if enc == "h264_videotoolbox":
+                video += ["-allow_sw", "1"]
+        video += ["-profile:v", "high", "-vf", "scale=w=-2:h='min(ih,1080)',format=" + ("yuv420p" if enc == "libx264" else "nv12")]
+        cmd = [self.ffmpeg, "-v", "error", "-nostdin"] + (["-ss", str(at)] if at else []) + ["-i", job.full,
+               "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"] + video + [
+               "-force_key_frames", "expr:gte(t,n_forced*%d)" % self.PIECE,
+               "-c:a", "aac", "-ac", "2", "-b:a", "192k",
+               "-output_ts_offset", str(at), "-muxdelay", "0", "-muxpreload", "0",
+               "-f", "hls", "-hls_time", str(self.PIECE), "-hls_list_size", "0", "-start_number", str(i),
+               "-hls_flags", "temp_file", "-hls_segment_filename", os.path.join(job.dir, "%d.ts"), os.path.join(job.dir, "ffmpeg.m3u8")]
+        job.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        job.start, job.done, job.paused = i, i - 1, False
+
+    def advance(self, job):
+        while job.ready(job.done + 1):
+            job.done += 1
+
+    def throttle(self, job):
+        """Pauses ffmpeg when it's far ahead of the player, and lets it go on when the player catches up.
+        Not on Windows, which can't pause a program: there it runs on to the end."""
+        if os.name != "posix" or job.proc is None or job.proc.poll() is not None:
+            return
+        if not job.paused and job.done > job.last + self.AHEAD:
+            job.proc.send_signal(signal.SIGSTOP)
+            job.paused = True
+        elif job.paused and job.done < job.last + self.RESUME:
+            job.proc.send_signal(signal.SIGCONT)
+            job.paused = False
+
+    def kill(self, job):
+        if job.proc is not None and job.proc.poll() is None:
+            try:
+                job.proc.kill()  # also while paused
+                job.proc.wait(5)
+            except Exception:
+                pass
+        job.proc = None
+
+    def end(self, sid):
+        """Stops a conversion and throws its pieces away (with the lock held)."""
+        job = self.jobs.pop(sid, None)
+        if job:
+            self.kill(job)
+            shutil.rmtree(job.dir, ignore_errors=True)
+
+    def stop(self, sid):
+        with self.lock:
+            self.end(sid)
+
+    def stop_all(self):
+        """When sharing stops. (On Windows, ffmpeg shares this window, so closing it stops them too.)"""
+        with self.lock:
+            for sid in list(self.jobs):
+                self.end(sid)
+
+    def busy(self):
+        """Whether a conversion is going on: for keeping the computer awake."""
+        with self.lock:
+            return any(j.proc is not None and j.proc.poll() is None and not j.paused for j in self.jobs.values())
+
+    def tidy(self):
+        """Every few seconds: stops what's no longer watched, keeps the others paced, and throws away
+        pieces already watched (but a few back, for skipping back a little)."""
+        while True:
+            time.sleep(5)
+            with self.lock:
+                for sid in [s for s, j in self.jobs.items() if time.time() - j.seen > self.IDLE]:
+                    self.end(sid)
+                for job in self.jobs.values():
+                    self.advance(job)
+                    self.throttle(job)
+                    try:
+                        for f in os.listdir(job.dir):
+                            n = f.split(".")[0]
+                            if n.isdigit() and int(n) < job.last - 15:
+                                os.remove(os.path.join(job.dir, f))
+                    except OSError:
+                        pass
 
 
 class Pictures:
@@ -423,7 +626,7 @@ class Awake:
 
 class Share(BaseHTTPRequestHandler):
     server_version = "NEKPLIK-share/1"
-    tops, code, name, awake, codecs, pictures, web = {}, "", "", None, None, None, ""
+    tops, code, name, awake, codecs, pictures, convert, web = {}, "", "", None, None, None, None, ""
 
     def log_message(self, fmt, *args):  # quiet: only what was played (below)
         pass
@@ -450,7 +653,9 @@ class Share(BaseHTTPRequestHandler):
         if path == "/qr":
             return self.qr_page()
         if path == "/api/drives":
-            return self.json({"name": self.name, "drives": [{"name": self.name, "code": self.code}]})
+            # convert: videos the browser can't play can be asked for as HLS, converted (see Convert).
+            return self.json({"name": self.name, "drives": [{"name": self.name, "code": self.code}],
+                              "convert": bool(self.convert and self.convert.encoder)})
         given = query.get("code", [""])[0]
         if not secrets.compare_digest(given, self.code):
             return self.send_error(403, "Wrong code")
@@ -458,6 +663,8 @@ class Share(BaseHTTPRequestHandler):
             return self.tree()
         if path.startswith("/file/"):
             return self.file(path[len("/file/"):])
+        if path.startswith("/hls/"):
+            return self.hls(path[len("/hls/"):], query, given)
         if path.startswith("/img/"):
             try:
                 width = int(query.get("w", ["400"])[0])
@@ -533,6 +740,57 @@ class Share(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "image/jpeg" if small != full else mimetypes.guess_type(full)[0] or "image/jpeg")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=604800")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def hls(self, rest, query, code):
+        """/hls/<id>/index.m3u8?path=<video>: a video converted for the browser (see Convert), as a
+        playlist; /hls/<id>/<n>.ts: its pieces; /hls/<id>/stop: done with it. The id is the page's, one
+        per play."""
+        sid, _, what = rest.partition("/")
+        if not self.convert or not self.convert.encoder or not (8 <= len(sid) <= 40 and sid.isalnum()):
+            return self.send_error(404)
+        if what == "stop":
+            self.convert.stop(sid)
+            return self.json({})
+        if what == "index.m3u8":
+            path = query.get("path", [""])[0]
+            full = self.real(path)
+            if not full or not os.path.isfile(full) or full.rsplit(".", 1)[-1].lower() not in VIDEO:
+                return self.send_error(404)
+            try:
+                text = self.convert.playlist(sid, full, code)
+            except Exception:
+                text = None
+            if not text:
+                return self.send_error(500, "Can't read this video")
+            print("Playing on %s, converted for the browser: %s" % (self.client_address[0], path))
+            body = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(body)
+        n = what[:-3] if what.endswith(".ts") else ""
+        if not n.isdigit():
+            return self.send_error(404)
+        self.awake.poke()
+        piece = self.convert.piece(sid, int(n))
+        if not piece:
+            return self.send_error(503, "Couldn't convert this part")
+        try:
+            with open(piece, "rb") as f:
+                body = f.read()
+        except OSError:
+            return self.send_error(503)
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -655,6 +913,7 @@ def main():
 
     Share.tops, Share.code, Share.name, Share.awake = shared, saved_code(), args.name or computer_name(), Awake()
     Share.codecs, Share.pictures = Codecs(), Pictures()
+    Share.convert = Convert(Share.pictures.dir)
     server = ThreadingHTTPServer(("", args.port), Share)
     threading.Thread(target=answer_discovery, args=(Share.name, args.port, Share.code), daemon=True).start()
     threading.Thread(target=Share.codecs.read_all, args=(shared,), daemon=True).start()
@@ -670,7 +929,11 @@ def main():
     if not web_file("web.html"):
         print("  (the browser version's files aren't next to share.py: only the TV can use this share)")
     if not Share.codecs.ffprobe:
-        print("  (without ffprobe, from ffmpeg, browsers see MP4 files, and MKV in Chrome and Edge)")
+        print("  (without ffmpeg, browsers see MP4 files, and MKV in Chrome and Edge)")
+    elif Share.convert.encoder:
+        print("  Videos a browser can't play are converted for it as they play (with %s)." % Share.convert.encoder)
+    else:
+        print("  (ffmpeg can't make H.264 here: videos a browser can't play are only for the TV)")
     try:
         with open(os.path.expanduser("~/.nekplik-share.web"), "w") as f:  # for the Mac app to show
             f.write(web)
@@ -679,10 +942,15 @@ def main():
     if platform.system() == "Darwin":
         print("If macOS asks to allow incoming connections for Python, click Allow.")
     print("Keep this running while you watch. Ctrl+C stops sharing.")
+    # The Mac app's "Stop sharing" kills this: conversions stop with it.
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped sharing.")
+    finally:
+        Share.convert.stop_all()
 
 
 if __name__ == "__main__":
